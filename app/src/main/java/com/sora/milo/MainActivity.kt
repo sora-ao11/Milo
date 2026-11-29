@@ -250,23 +250,53 @@ private fun RobotFace(listening: Boolean, thinking: Boolean) {
 }
 
 private object GeminiClient {
-    private val executor = Executors.newSingleThreadExecutor()
     fun reply(key: String, history: List<ChatLine>): String {
+        var connection: HttpURLConnection? = null
         return try {
-            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + URLEncoder.encode(key, "UTF-8"))
-            val connection = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"; connectTimeout = 20000; readTimeout = 60000; doOutput = true
+            val url = URL("https://generativelanguage.googleapis.com/v1beta/interactions")
+            connection = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 20000
+                readTimeout = 90000
+                doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("x-goog-api-key", key.trim())
             }
-            val contents = JSONArray()
-            history.takeLast(20).forEach { line ->
-                contents.put(JSONObject().put("role", if (line.fromUser) "user" else "model").put("parts", JSONArray().put(JSONObject().put("text", line.text))))
+
+            val systemPrompt = """
+                You are MILO, a capable, warm, intelligent AI companion.
+                Reply in natural, standard Bahasa Melayu Malaysia unless the user explicitly asks for another language.
+                Understand Malaysian Malay. Avoid awkward slang, fake dialect, and unnecessary English mixing.
+                Be accurate, thoughtful and useful. Give enough detail to answer properly, but do not ramble.
+                Never repeat the same generic phrases. Do not end every answer by asking what else you can help with.
+                If unsure, say so honestly. Keep the conversation context.
+            """.trimIndent()
+
+            val transcript = buildString {
+                append(systemPrompt)
+                append("\n\nConversation:\n")
+                history.takeLast(20).forEach { line ->
+                    append(if (line.fromUser) "User: " else "MILO: ")
+                    append(line.text)
+                    append('\n')
+                }
+                append("\nMILO:")
             }
+
+            val inputContent = JSONArray().put(
+                JSONObject()
+                    .put("type", "text")
+                    .put("text", transcript)
+            )
+            val inputSteps = JSONArray().put(
+                JSONObject()
+                    .put("type", "user_input")
+                    .put("content", inputContent)
+            )
             val body = JSONObject()
-                .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", "You are MILO, a capable, warm, intelligent AI companion. Reply in natural, standard Bahasa Melayu Malaysia unless the user explicitly asks for another language. Understand Malaysian Malay. Avoid awkward slang, fake dialect, and unnecessary English mixing. Be accurate, thoughtful and useful. Give enough detail to answer properly, but do not ramble. Never repeat the same generic phrases. Do not end every answer by asking what else you can help with. If unsure, say so honestly. Keep conversation context."))))
-                .put("contents", contents)
-                .put("generationConfig", JSONObject().put("temperature", 0.7).put("maxOutputTokens", 1200))
-            // Send the request body without Kotlin's use{} extension.
+                .put("model", "gemini-3.8-flash")
+                .put("input", inputSteps)
+
             val output = connection.outputStream
             output.write(body.toString().toByteArray(Charsets.UTF_8))
             output.flush()
@@ -278,15 +308,38 @@ private object GeminiClient {
             } else {
                 connection.errorStream
             }
-            val response = responseStream.bufferedReader().readText()
-            connection.disconnect()
+            val response = responseStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+
             if (code !in 200..299) {
-                val detail = runCatching { JSONObject(response).getJSONObject("error").optString("message") }.getOrDefault("HTTP $code")
-                "MILO connection error: $detail"
+                val detail = runCatching {
+                    JSONObject(response).getJSONObject("error").optString("message")
+                }.getOrDefault("")
+                "MILO connection error (HTTP $code): ${detail.ifBlank { response.ifBlank { "Please check your API key and internet connection." } }}"
             } else {
                 val json = JSONObject(response)
-                json.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text").trim()
+                val steps = json.optJSONArray("steps")
+                val answer = StringBuilder()
+                if (steps != null) {
+                    for (i in 0 until steps.length()) {
+                        val step = steps.optJSONObject(i) ?: continue
+                        if (step.optString("type") != "model_output") continue
+                        val content = step.optJSONArray("content") ?: continue
+                        for (j in 0 until content.length()) {
+                            val item = content.optJSONObject(j) ?: continue
+                            if (item.optString("type") == "text") {
+                                answer.append(item.optString("text"))
+                            }
+                        }
+                    }
+                }
+                answer.toString().trim().ifBlank {
+                    "MILO received an empty response. Please try again."
+                }
             }
-        } catch (e: Exception) { "MILO connection error: ${e.localizedMessage ?: "Please check your internet connection and API key."}" }
+        } catch (e: Exception) {
+            "MILO connection error: ${e.localizedMessage ?: "Please check your internet connection and API key."}"
+        } finally {
+            connection?.disconnect()
+        }
     }
 }
