@@ -266,16 +266,19 @@ private object GeminiClient {
                 .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", "You are MILO, a capable, warm, intelligent AI companion. Reply in natural, standard Bahasa Melayu Malaysia unless the user explicitly asks for another language. Understand Malaysian Malay. Avoid awkward slang, fake dialect, and unnecessary English mixing. Be accurate, thoughtful and useful. Give enough detail to answer properly, but do not ramble. Never repeat the same generic phrases. Do not end every answer by asking what else you can help with. If unsure, say so honestly. Keep conversation context.")))
                 .put("contents", contents)
                 .put("generationConfig", JSONObject().put("temperature", 0.7).put("maxOutputTokens", 1200))
-           val output = connection.outputStream
-output.write(body.toString().toByteArray(Charsets.UTF_8))
-output.flush()
-output.close()
+            // Send the request body without Kotlin's use{} extension.
+            val output = connection.outputStream
+            output.write(body.toString().toByteArray(Charsets.UTF_8))
+            output.flush()
+            output.close()
 
-val code = connection.responseCode
-val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-val reader = stream.bufferedReader()
-val response = reader.readText()
-reader.close()
+            val code = connection.responseCode
+            val responseStream = if (code in 200..299) {
+                connection.inputStream
+            } else {
+                connection.errorStream
+            }
+            val response = responseStream.bufferedReader().readText()
             connection.disconnect()
             if (code !in 200..299) {
                 val detail = runCatching { JSONObject(response).getJSONObject("error").optString("message") }.getOrDefault("HTTP $code")
